@@ -20,6 +20,9 @@ dev = [
     "pytest>=7.0",
     "pytest-asyncio>=0.21",
 ]
+ble = [
+    "bleak>=0.20",
+]
 
 [project.scripts]
 async3status = "async3status.main:main"
