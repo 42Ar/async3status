@@ -1,11 +1,16 @@
 import asyncio
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import asyncinotify
 
 from async3status.base import Module
+
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:  # Python < 3.9
+    ZoneInfo = None
 
 
 class Watch(Module):
@@ -25,6 +30,10 @@ class Watch(Module):
     - relative_time (bool): Replace ISO timestamps with relative times.
         E.g., "2026-06-19T03:09" becomes "T-12h"
         Default: False
+    - timezone (str): Timezone the timestamps in the file are written in.
+        Use "local" for the bar's local timezone, "utc" for UTC, or an
+        IANA name such as "Europe/Berlin".
+        Default: "local"
 
     Example:
 
@@ -32,6 +41,7 @@ class Watch(Module):
           - type: watch
             path: "/tmp/status.txt"
             relative_time: true
+            timezone: "utc"
             format: "{}"
     """
 
@@ -46,7 +56,34 @@ class Watch(Module):
         self.format = self.config.get("format", "{}")
         self.strip = self.config.get("strip", True)
         self.relative_time = self.config.get("relative_time", False)
+        self.tz = self.resolve_timezone(self.config.get("timezone", "local"))
         self.last_content = ""  # Store raw content for bucket calculations
+
+    @staticmethod
+    def resolve_timezone(value):
+        """Resolve a timezone config value to a tzinfo, or None for local time."""
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError(f"watch: invalid timezone {value!r}")
+        name = value.strip()
+        lowered = name.lower()
+        if lowered in ("local", "system"):
+            return None
+        if lowered in ("utc", "z", "gmt", "etc/utc", "etc/gmt"):
+            return timezone.utc
+        if ZoneInfo is None:
+            raise ValueError(
+                f"watch: timezone '{name}' requires Python 3.9+ (zoneinfo)"
+            )
+        try:
+            return ZoneInfo(name)
+        except Exception:
+            raise ValueError(f"watch: unknown timezone '{name}'") from None
+
+    def _now(self):
+        """Current time as a datetime matching the configured timezone."""
+        return datetime.now(self.tz) if self.tz is not None else datetime.now()
 
     def parse_timestamp(self, iso_str):
         """Parse ISO timestamp string to datetime, or None if invalid."""
@@ -57,14 +94,19 @@ class Watch(Module):
         ]
         for fmt in formats:
             try:
-                return datetime.strptime(iso_str, fmt)
+                dt = datetime.strptime(iso_str, fmt)
             except ValueError:
                 continue
+            # Timestamps in the file carry no offset; interpret them in the
+            # configured timezone instead of always assuming local time.
+            if self.tz is not None:
+                dt = dt.replace(tzinfo=self.tz)
+            return dt
         return None
 
     def format_relative(self, dt):
         """Format datetime as relative time (T-3h, T+2d, etc.)."""
-        now = datetime.now()
+        now = self._now()
         diff = now - dt
         total_seconds = diff.total_seconds()
 
@@ -105,7 +147,7 @@ class Watch(Module):
 
     def seconds_until_bucket_change(self, dt):
         """Calculate seconds until the relative time display will change."""
-        now = datetime.now()
+        now = self._now()
         diff = now - dt
         total_seconds = abs(diff.total_seconds())
 

@@ -4,9 +4,14 @@ Tests for the watch inotify-based module.
 
 import asyncio
 import pytest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from async3status.modules.watch import Watch
+
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:  # Python < 3.9
+    ZoneInfo = None
 
 
 class TestWatch:
@@ -453,3 +458,107 @@ class TestWatchRelativeTime:
         assert "T-0m" in module.block["full_text"]
         # The new bucket timeout is now ~60s; recomputed from fresh content.
         assert module._next_timeout() <= 61
+
+
+class TestWatchTimezone:
+    """Tests for the configurable timezone of file timestamps."""
+
+    @pytest.fixture
+    def make_module(self, mock_bar, tmp_path):
+        """Build a Watch module with extra config options."""
+        def _make(**overrides):
+            path = tmp_path / "timestamped.txt"
+            path.write_text("value")
+            config = {"type": "watch", "path": str(path), **overrides}
+            return Watch(mock_bar, config)
+
+        return _make
+
+    def test_default_timezone_is_local(self, make_module):
+        """Omitting timezone keeps naive local-time behavior."""
+        module = make_module(relative_time=True)
+        assert module.tz is None
+        dt = module.parse_timestamp("2026-06-19T12:30:45")
+        assert dt.tzinfo is None
+        assert dt == datetime(2026, 6, 19, 12, 30, 45)
+
+    def test_explicit_local_timezone(self, make_module):
+        """timezone: local is accepted and yields naive datetimes."""
+        module = make_module(relative_time=True, timezone="local")
+        assert module.tz is None
+        assert module.parse_timestamp("2026-06-19T12:30").tzinfo is None
+
+    @pytest.mark.parametrize("value", ["utc", "UTC", "Z", "Etc/UTC"])
+    def test_utc_timezone_parses_aware(self, make_module, value):
+        """UTC aliases resolve to timezone.utc and produce aware datetimes."""
+        module = make_module(relative_time=True, timezone=value)
+        assert module.tz == timezone.utc
+        dt = module.parse_timestamp("2026-06-19T12:30:45")
+        assert dt.tzinfo is not None
+        assert dt.utcoffset() == timedelta(0)
+        assert dt == datetime(2026, 6, 19, 12, 30, 45, tzinfo=timezone.utc)
+
+    def test_utc_relative_time(self, make_module):
+        """A UTC timestamp is compared against UTC now, not local now."""
+        module = make_module(relative_time=True, timezone="utc")
+        past = datetime.now(timezone.utc) - timedelta(hours=3, minutes=30)
+        content = f"Backup {past.strftime('%Y-%m-%dT%H:%M:%S')}"
+
+        result = module.replace_timestamps(content)
+
+        assert "T-3h" in result
+        assert past.strftime("%Y-%m-%dT%H:%M:%S") not in result
+
+    @pytest.mark.skipif(ZoneInfo is None, reason="zoneinfo requires Python 3.9+")
+    def test_iana_timezone_relative_time(self, make_module):
+        """An IANA zone is applied even when it differs from the host zone."""
+        module = make_module(relative_time=True, timezone="Pacific/Kiritimati")
+        zone = ZoneInfo("Pacific/Kiritimati")
+        past = datetime.now(zone) - timedelta(hours=5, minutes=30)
+        content = f"Backup {past.strftime('%Y-%m-%dT%H:%M:%S')}"
+
+        result = module.replace_timestamps(content)
+
+        assert "T-5h" in result
+
+    def test_utc_future_timestamp(self, make_module):
+        """Future UTC timestamps keep the T+ prefix."""
+        module = make_module(relative_time=True, timezone="utc")
+        future = datetime.now(timezone.utc) + timedelta(hours=12, minutes=30)
+        content = f"Next {future.strftime('%Y-%m-%dT%H:%M')}"
+
+        assert "T+12h" in module.replace_timestamps(content)
+
+    def test_utc_next_bucket_change(self, make_module):
+        """Bucket boundaries are computed with aware datetimes."""
+        module = make_module(relative_time=True, timezone="utc")
+        past = datetime.now(timezone.utc) - timedelta(minutes=45, seconds=30)
+        module.last_content = f"Test {past.strftime('%Y-%m-%dT%H:%M:%S')}"
+
+        seconds = module.next_bucket_change()
+
+        assert seconds is not None
+        assert 0 <= seconds <= 60
+
+    @pytest.mark.skipif(ZoneInfo is None, reason="zoneinfo requires Python 3.9+")
+    def test_iana_timezone_next_bucket_change(self, make_module):
+        """Bucket boundaries work with a non-UTC IANA zone."""
+        module = make_module(relative_time=True, timezone="Pacific/Kiritimati")
+        zone = ZoneInfo("Pacific/Kiritimati")
+        past = datetime.now(zone) - timedelta(hours=2, minutes=30)
+        module.last_content = f"Test {past.strftime('%Y-%m-%dT%H:%M:%S')}"
+
+        seconds = module.next_bucket_change()
+
+        assert seconds is not None
+        assert 29 * 60 <= seconds <= 31 * 60
+
+    def test_unknown_timezone_raises(self, make_module):
+        """An unknown timezone fails loudly instead of silently using local."""
+        with pytest.raises(ValueError, match="unknown timezone"):
+            make_module(timezone="Not/AZone")
+
+    def test_non_string_timezone_raises(self, make_module):
+        """Non-string timezone values are rejected."""
+        with pytest.raises(ValueError, match="invalid timezone"):
+            make_module(timezone=2)

@@ -144,8 +144,10 @@ Displays file contents with optional relative timestamps.
 | `strip`         | `true`  | Strip whitespace from contents           |
 | `refresh`       | `null`  | Optional polling interval (seconds)      |
 | `relative_time` | `false` | Replace ISO timestamps with relative (T-3h) |
+| `timezone`      | `local` | Timezone of timestamps in the file: `local`, `utc`, or an IANA name (e.g. `Europe/Berlin`) |
 
 Relative time format: `T-0m` (< 1 min), `T-5m` (minutes), `T-3h` (hours), `T-2d` (days), `T-1w` (weeks).
+Timestamps without an offset are interpreted in `timezone`; use `timezone: utc` when the watched file contains UTC timestamps. Invalid values raise an error at startup.
 
 ### gateway
 
