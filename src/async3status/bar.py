@@ -31,7 +31,7 @@ class Bar:
         self.update_event.set()
 
     def render(self):
-        return [m.block for m in self.modules]
+        return [m.block for m in self.modules if m.block is not None]
 
     async def printer(self):
         while True:

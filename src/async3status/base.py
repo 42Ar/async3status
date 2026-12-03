@@ -7,7 +7,7 @@ Each module should inherit from Module and implement the async run() method.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -22,12 +22,14 @@ class Module:
     Attributes:
         bar (Bar): Reference to the parent Bar object.
         config (dict): Configuration dictionary for the module.
-        block (dict): The current JSON block that represents the module output.
+        block (dict | None): The current JSON block that represents the
+            module output. None until the module first calls update(); a
+            module whose block is None is skipped (not rendered) by the bar.
     """
 
     bar: Bar
     config: dict
-    block: dict = field(default_factory=dict)
+    block: dict | None = None
 
     @property
     def name(self):
@@ -40,6 +42,12 @@ class Module:
         block = {"name": self.name, "full_text": text, "markup": markup}
         if block != self.block:
             self.block = block
+            self.bar.notify_update()
+
+    def clear(self):
+        """Clear the module's output so it is skipped (not rendered) by the bar."""
+        if self.block is not None:
+            self.block = None
             self.bar.notify_update()
 
     async def handle_ipc(self, command: str):
