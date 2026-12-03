@@ -22,6 +22,7 @@ dev = [
 ]
 ble = [
     "bleak>=0.20",
+    "dbus-fast>=1.0",
 ]
 
 [project.scripts]

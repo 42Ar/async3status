@@ -221,30 +221,34 @@ Force a refresh via IPC: `async3cmd module syncthing update`
 Live heart rate from a Polar H10 or any BLE heart rate sensor, driven by
 Bluetooth Heart Rate Profile notifications (event-driven, no polling).
 
+The module only ever shows two states: the icon with the current heart
+rate, or the icon with `--` when disconnected or not yet receiving data.
+
 | Option               | Default       | Description                                      |
 |----------------------|---------------|--------------------------------------------------|
 | `address`            | (none)        | BLE MAC address; if omitted, scans by name       |
 | `device_name`        | `Polar H10`   | Name to scan for when no address is set          |
 | `icon`               | `♥`          | Icon prefix                                      |
-| `disconnected_color` | `gray`        | Pango color when disconnected/searching          |
-| `no_contact_color`   | `orange`      | Pango color when sensor contact is lost          |
+| `disconnected_color` | `gray`        | Pango color for the `--` shown when disconnected |
 | `high_hr_threshold`  | `0`           | BPM above which the rate is highlighted (`0` disables) |
 | `high_hr_color`      | `red`         | Pango color for high heart rate                  |
-| `reconnect_interval` | `5`           | Seconds between reconnect attempts               |
-| `scan_timeout`       | `10`          | Seconds to scan for the device                   |
+| `reconnect_interval` | `3`           | Seconds between reconnect attempts               |
+| `scan_timeout`       | `5`           | Seconds to scan for the device                   |
+| `connect_timeout`    | `30`          | Seconds to wait for connection and GATT resolution |
 | `stale_timeout`      | `10`          | Seconds without data before forcing reconnect    |
-| `show_rr`            | `false`       | Show RR intervals in milliseconds                |
 
-Requires the optional `bleak` dependency:
+Requires the optional `bleak` dependency. `dbus-fast` is also used to
+reuse an existing BlueZ connection after a restart (a connected sensor
+stops advertising and can't be scanned, but BlueZ keeps the link, so the
+module attaches to it directly instead of waiting out a failing scan):
 
 ```bash
-pip install bleak
+pip install bleak dbus-fast
 # or
 pip install -e ".[ble]"
 ```
 
-The module automatically reconnects after disconnect or system wake. Set
-`address` to skip scanning and connect directly by MAC address.
+The module automatically reconnects after disconnect or system wake.
 
 ### static
 

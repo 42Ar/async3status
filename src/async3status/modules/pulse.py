@@ -12,9 +12,18 @@ from async3status.base import Module
 
 try:
     from bleak import BleakClient, BleakScanner
+    from bleak.backends.device import BLEDevice
 except ImportError:
     BleakClient = None
     BleakScanner = None
+    BLEDevice = None
+
+try:
+    from dbus_fast import BusType
+    from dbus_fast.aio import MessageBus
+except ImportError:
+    MessageBus = None
+    BusType = None
 
 HR_MEASUREMENT_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
 
@@ -36,20 +45,20 @@ class Pulse(Module):
         Default: "Polar H10"
     - icon (str): Icon prefix.
         Default: "♥"
-    - disconnected_color (str): Pango color when disconnected/searching.
+    - disconnected_color (str): Pango color for the "--" shown when
+        disconnected or not yet receiving data.
         Default: "gray"
-    - no_contact_color (str): Pango color when sensor contact is lost.
-        Default: "orange"
     - high_hr_threshold (int): BPM above which the heart rate is highlighted.
         0 disables.
         Default: 0
     - high_hr_color (str): Pango color for high heart rate.
         Default: "red"
-    - busy_color (str): Pango color when device is busy (connected elsewhere).
-        Default: "orange"
     - reconnect_interval (int): Seconds between reconnect attempts.
         Default: 3
-    - scan_timeout (int): Seconds to scan for the device.
+    - scan_timeout (int): Seconds to scan for the device. Only used when
+        the device is not already known to BlueZ; an already-connected
+        device (e.g. after a bar restart) is reused directly without
+        scanning.
         Default: 5
     - connect_timeout (int): Seconds to wait for connection and GATT service
         resolution. Must comfortably exceed the time the sensor needs to
@@ -58,8 +67,6 @@ class Pulse(Module):
         Default: 30
     - stale_timeout (int): Seconds without data before forcing reconnect.
         Default: 10
-    - show_rr (bool): Show RR intervals in milliseconds.
-        Default: false
 
     Example:
 
@@ -75,101 +82,125 @@ class Pulse(Module):
         self.device_name = cfg.get("device_name", "Polar H10")
         self.icon = cfg.get("icon", "♥")
         self.disconnected_color = cfg.get("disconnected_color", "gray")
-        self.no_contact_color = cfg.get("no_contact_color", "orange")
         self.high_hr_threshold = cfg.get("high_hr_threshold", 0)
         self.high_hr_color = cfg.get("high_hr_color", "red")
-        self.busy_color = cfg.get("busy_color", "orange")
         self.reconnect_interval = cfg.get("reconnect_interval", 3)
         self.scan_timeout = cfg.get("scan_timeout", 5)
         self.connect_timeout = cfg.get("connect_timeout", 30)
         self.stale_timeout = cfg.get("stale_timeout", 10)
-        self.show_rr = cfg.get("show_rr", False)
 
         self._hr = None
-        self._contact = None
-        self._rrs = []
         self._last_data_time = 0.0
         self._force_reconnect = False
-        self._busy = False
 
     @staticmethod
     def _parse_hr(data):
+        """Parse the heart rate (BPM) from a BLE Heart Rate Measurement value.
+
+        Bit 0 of the flags byte selects a uint16 (set) or uint8 (clear)
+        heart rate field; the remaining fields of the characteristic are
+        not used.
         """
-        Parse a BLE Heart Rate Measurement characteristic value.
-
-        Returns (hr, contact, rr_intervals) where:
-        - hr: int heart rate in BPM
-        - contact: True/False if sensor contact supported, None if not
-        - rr_intervals: list of float RR intervals in seconds
-        """
-        flags = data[0]
-        hr_uint16 = flags & 0x01
-        sensor_contact = (flags >> 1) & 0x03
-        energy_expended = flags & 0x08
-        rr_present = flags & 0x10
-
-        idx = 1
-        if hr_uint16:
-            hr = int.from_bytes(data[idx:idx + 2], "little")
-            idx += 2
-        else:
-            hr = data[idx]
-            idx += 1
-
-        contact = None
-        if sensor_contact in (0b10, 0b11):
-            contact = bool(sensor_contact & 0x01)
-
-        if energy_expended:
-            idx += 2
-
-        rr_intervals = []
-        if rr_present:
-            while idx + 2 <= len(data):
-                rr = int.from_bytes(data[idx:idx + 2], "little")
-                rr_intervals.append(rr / 1024.0)
-                idx += 2
-
-        return hr, contact, rr_intervals
+        if data[0] & 0x01:
+            return int.from_bytes(data[1:3], "little")
+        return data[1]
 
     def _render(self):
-        """Build the display string with Pango markup."""
-        if self._hr is not None and self._contact is not False:
+        """Build the display string with Pango markup.
+
+        Only two states are ever shown: the icon with the heart rate when
+        connected and receiving data, otherwise the icon with "--".
+        """
+        if self._hr is not None:
             if self.high_hr_threshold and self._hr > self.high_hr_threshold:
-                text = f"{self.icon} <span foreground='{self.high_hr_color}'>{self._hr}</span>"
-            else:
-                text = f"{self.icon} {self._hr}"
-            if self.show_rr and self._rrs:
-                rr_str = " ".join(f"{rr * 1000:.0f}" for rr in self._rrs)
-                text += f" <span foreground='{self.disconnected_color}'>({rr_str})</span>"
-            return text
-        elif self._busy:
-            return f"{self.icon} <span foreground='{self.busy_color}'>busy</span>"
-        elif self._contact is False:
-            return f"{self.icon} <span foreground='{self.no_contact_color}'>--</span>"
-        else:
-            return f"{self.icon} <span foreground='{self.disconnected_color}'>--</span>"
+                return f"{self.icon} <span foreground='{self.high_hr_color}'>{self._hr}</span>"
+            return f"{self.icon} {self._hr}"
+        return f"{self.icon} <span foreground='{self.disconnected_color}'>--</span>"
 
     def _do_update(self):
         """Called via call_soon_threadsafe from the BLE notification callback."""
         self.update(self._render())
 
-    async def _find_device(self):
-        """Return a BLEDevice or address string, or None.
+    def _show_disconnected(self):
+        """Clear the heart rate and render the disconnected state."""
+        self._hr = None
+        self.update(self._render())
 
-        When an address is configured, return it directly for an instant
-        connect without scanning. Otherwise scan by name.
+    async def _device_from_bluez(self):
+        """Return a BLEDevice built from BlueZ's existing record, or None.
+
+        After a bar restart BlueZ keeps the sensor connected (BLE links to
+        bonded devices are kept alive), so it stops advertising and a scan
+        can no longer find it. BlueZ still exposes the device via its
+        ObjectManager though, and bleak can connect straight to that device
+        path (skipping discovery) and re-subscribe to notifications on the
+        existing connection. This looks the device up by address and
+        returns a ready-to-connect BLEDevice.
+
+        No-op (returns None) if dbus-fast is unavailable or no address is
+        configured.
         """
-        if self.address:
-            return self.address
+        if MessageBus is None or not self.address:
+            return None
 
-        name_lower = self.device_name.lower()
-
-        def predicate(device, advertisement_data):
-            name = device.name or advertisement_data.local_name or ""
-            return name_lower in name.lower()
-
+        mac = self.address.upper()
+        bus = None
+        device = None
         try:
+            bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+            intro = await bus.introspect("org.bluez", "/")
+            root = bus.get_proxy_object("org.bluez", "/", intro)
+            manager = root.get_interface("org.freedesktop.DBus.ObjectManager")
+            objects = await manager.call_get_managed_objects()
+
+            for path, ifaces in objects.items():
+                dev = ifaces.get("org.bluez.Device1")
+                if not dev:
+                    continue
+                addr = dev.get("Address")
+                if not addr or addr.value.upper() != mac:
+                    continue
+                props = {k: v.value for k, v in dev.items()}
+                device = BLEDevice(
+                    self.address, props.get("Name"),
+                    {"path": path, "props": props},
+                )
+                break
+        except Exception:
+            device = None
+        finally:
+            if bus is not None:
+                try:
+                    bus.disconnect()
+                except Exception:
+                    pass
+        return device
+
+    async def _find_device(self):
+        """Return a BLEDevice ready to connect, or None if not found.
+
+        Prefer BlueZ's existing record for the device (see
+        _device_from_bluez): it works whether the device is advertising or
+        already connected, and lets bleak connect without a scan. Fall back
+        to an active scan only when BlueZ doesn't know the device yet, or
+        when scanning by name (no address configured).
+        """
+        try:
+            device = await self._device_from_bluez()
+            if device is not None:
+                return device
+
+            if self.address:
+                return await BleakScanner.find_device_by_address(
+                    self.address, timeout=self.scan_timeout
+                )
+
+            name_lower = self.device_name.lower()
+
+            def predicate(candidate, advertisement_data):
+                name = candidate.name or advertisement_data.local_name or ""
+                return name_lower in name.lower()
+
             return await BleakScanner.find_device_by_filter(
                 predicate, timeout=self.scan_timeout
             )
@@ -193,12 +224,9 @@ class Pulse(Module):
 
             def on_hr(characteristic, data):
                 try:
-                    hr, contact, rrs = self._parse_hr(data)
+                    self._hr = self._parse_hr(data)
                 except Exception:
                     return
-                self._hr = hr
-                self._contact = contact
-                self._rrs = rrs
                 self._last_data_time = time.time()
                 loop.call_soon_threadsafe(self._do_update)
 
@@ -216,36 +244,26 @@ class Pulse(Module):
                 pass
 
     async def run(self):
+        # Render the disconnected state immediately so the bar always has a
+        # valid block, even before the first scan (or if bleak is missing).
+        self._show_disconnected()
+
         if BleakClient is None:
-            self.update(f"{self.icon} <span foreground='red'>no bleak</span>")
             return
 
         while True:
             device = await self._find_device()
             if device is None:
-                self._hr = None
-                self._busy = False
-                self.update(self._render())
+                self._show_disconnected()
                 await asyncio.sleep(self.reconnect_interval)
                 continue
 
-            self._hr = None
-            self._contact = None
-            self._busy = False
-            self.update(self._render())
-
             try:
                 await self._connect_and_stream(device)
-                self._busy = False
             except asyncio.CancelledError:
                 raise
-            except Exception as e:
-                err = str(e).lower()
-                if "discover services" in err or "device disconnected" in err:
-                    self._busy = True
-                else:
-                    self._busy = False
+            except Exception:
+                pass
 
-            self._hr = None
-            self.update(self._render())
+            self._show_disconnected()
             await asyncio.sleep(self.reconnect_interval)
