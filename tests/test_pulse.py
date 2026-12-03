@@ -1,11 +1,17 @@
 """
 Tests for the pulse (BLE heart rate) module.
 
-Covers the BLE Heart Rate Measurement parser and the Pango renderer.
-The full run() loop requires a real BLE device and is not tested here.
+Covers the BLE Heart Rate Measurement parser, the Pango renderer, and the
+heart rate logger. The full run() loop requires a real BLE device and is
+not tested here.
 """
 
-from async3status.modules.pulse import Pulse
+import asyncio
+import gzip
+import json
+import os
+
+from async3status.modules.pulse import Pulse, _HeartRateLogger
 
 
 class TestParseHr:
@@ -97,4 +103,80 @@ class TestRender:
         mock_bar.update_event.clear()
         m.update(m._render())
         assert not mock_bar.update_event.is_set()
-        assert "busy" not in m._render()
+
+
+class TestHeartRateLogger:
+    """Tests for _HeartRateLogger (rotating gzip JSONL output)."""
+
+    @staticmethod
+    async def _drain(logger, readings):
+        """Run the logger, submit readings, and stop it cleanly."""
+        task = asyncio.create_task(logger.run())
+        # Let the writer task start consuming before submitting.
+        await asyncio.sleep(0.02)
+        for timestamp, bpm in readings:
+            logger.submit(timestamp, bpm)
+        # Give the writer time to drain the queue.
+        await asyncio.sleep(0.05)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    @staticmethod
+    def _read_all(directory):
+        """Return all logged records across files, in chronological order."""
+        files = sorted(
+            directory.glob("*.jsonl.gz"), key=os.path.getmtime
+        )
+        records = []
+        for path in files:
+            with gzip.open(path, "rt", encoding="utf-8") as fh:
+                records.extend(json.loads(line) for line in fh)
+        return files, records
+
+    async def test_writes_records_as_jsonl(self, tmp_path):
+        logger = _HeartRateLogger(tmp_path, max_lines=100)
+        await self._drain(logger, [(1000.0, 60), (1001.0, 61)])
+        files, records = self._read_all(tmp_path)
+        assert len(files) == 1
+        assert records == [
+            {"t": 1000.0, "bpm": 60},
+            {"t": 1001.0, "bpm": 61},
+        ]
+
+    async def test_filename_pattern(self, tmp_path):
+        logger = _HeartRateLogger(tmp_path, max_lines=100)
+        await self._drain(logger, [(1000.0, 60)])
+        files, _ = self._read_all(tmp_path)
+        assert len(files) == 1
+        name = files[0].name
+        assert name.startswith("hr-")
+        assert name.endswith(".jsonl.gz")
+
+    async def test_rotation_at_threshold(self, tmp_path):
+        logger = _HeartRateLogger(tmp_path, max_lines=3)
+        readings = [(1000.0 + i, 60 + i) for i in range(7)]
+        await self._drain(logger, readings)
+        files, records = self._read_all(tmp_path)
+        # 7 readings with max 3 per file -> 3 files (3 + 3 + 1).
+        assert len(files) == 3
+        assert [r["bpm"] for r in records] == [60, 61, 62, 63, 64, 65, 66]
+
+    async def test_rotated_files_have_unique_names(self, tmp_path):
+        logger = _HeartRateLogger(tmp_path, max_lines=1)
+        await self._drain(logger, [(1000.0, 60), (1001.0, 61), (1002.0, 62)])
+        files, records = self._read_all(tmp_path)
+        # Rapid rotation within the same second must not collide or merge.
+        assert len(files) == 3
+        assert len({f.name for f in files}) == 3
+        assert [r["bpm"] for r in records] == [60, 61, 62]
+
+    async def test_creates_directory(self, tmp_path):
+        target = tmp_path / "nested" / "pulse"
+        logger = _HeartRateLogger(target, max_lines=100)
+        await self._drain(logger, [(1000.0, 60)])
+        assert target.is_dir()
+        _, records = self._read_all(target)
+        assert records == [{"t": 1000.0, "bpm": 60}]

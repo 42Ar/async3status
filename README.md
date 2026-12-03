@@ -236,6 +236,8 @@ rate, or the icon with `--` when disconnected or not yet receiving data.
 | `scan_timeout`       | `5`           | Seconds to scan for the device                   |
 | `connect_timeout`    | `30`          | Seconds to wait for connection and GATT resolution |
 | `stale_timeout`      | `10`          | Seconds without data before forcing reconnect    |
+| `log_dir`            | (none)        | Directory to log readings into; logging off when unset |
+| `log_max_lines`      | `3600`        | Readings per log file before rotating            |
 
 Requires the optional `bleak` dependency. `dbus-fast` is also used to
 reuse an existing BlueZ connection after a restart (a connected sensor
@@ -249,6 +251,15 @@ pip install -e ".[ble]"
 ```
 
 The module automatically reconnects after disconnect or system wake.
+
+When `log_dir` is set, every reading is appended to rotating,
+gzip-compressed JSONL files named `hr-YYYYmmdd-HHMMSS.jsonl.gz` (one
+record per line, `{"t": <unix epoch seconds>, "bpm": <int>}`). The gzip
+stream is flushed after each record, so a process kill loses at most the
+most recent reading and all complete records stay readable (`zcat` may
+warn about a missing end-of-stream marker on a file that was never closed
+cleanly — the data before it is intact). A new file is started every
+`log_max_lines` readings. Read a file with e.g. `zcat hr-*.jsonl.gz | jq`.
 
 ### static
 
