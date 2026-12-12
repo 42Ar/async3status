@@ -30,6 +30,7 @@ class Bar:
             cfg = yaml.safe_load(f)
         self.update_event = asyncio.Event()
         self.modules = []
+        self.wake = bool(cfg.get("wake", True))
         self.socket_path = cfg.get(
             "socket",
             os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "async3status.sock")
@@ -145,40 +146,31 @@ class Bar:
             await writer.wait_closed()
 
     async def wake_listener(self):
-        """Listen for system wake events via D-Bus and notify modules."""
-        try:
-            from dbus_fast.aio import MessageBus
-            from dbus_fast import BusType
-        except ImportError:
-            from async3status.modules.static import Static
-            module = Static(self, {"type": "static", "text": "wake: no dbus-fast", "color": "yellow"})
-            self.modules.append(module)
-            await module.run()
-            return
+        """Listen for system wake events via D-Bus and notify modules.
 
-        try:
-            bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
-            introspection = await bus.introspect(
-                "org.freedesktop.login1", "/org/freedesktop/login1"
-            )
-            proxy = bus.get_proxy_object(
-                "org.freedesktop.login1", "/org/freedesktop/login1", introspection
-            )
-            manager = proxy.get_interface("org.freedesktop.login1.Manager")
+        No failure handling here by design: a bar that cannot watch for
+        wake events should fail loudly at startup, not run half-blind.
+        """
+        from dbus_fast.aio import MessageBus
+        from dbus_fast import BusType
 
-            def on_prepare_for_sleep(start):
-                if not start:  # Waking up
-                    for mod in self.modules:
-                        if mod.config.get("on_wake", True):
-                            asyncio.create_task(self.wake_module(mod))
+        bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+        introspection = await bus.introspect(
+            "org.freedesktop.login1", "/org/freedesktop/login1"
+        )
+        proxy = bus.get_proxy_object(
+            "org.freedesktop.login1", "/org/freedesktop/login1", introspection
+        )
+        manager = proxy.get_interface("org.freedesktop.login1.Manager")
 
-            manager.on_prepare_for_sleep(on_prepare_for_sleep)
-            await asyncio.Future()  # Run forever
-        except Exception as e:
-            from async3status.modules.static import Static
-            module = Static(self, {"type": "static", "text": f"wake: {type(e).__name__}", "color": "red"})
-            self.modules.append(module)
-            await module.run()
+        def on_prepare_for_sleep(start):
+            if not start:  # Waking up
+                for mod in self.modules:
+                    if mod.config.get("on_wake", True):
+                        asyncio.create_task(self.wake_module(mod))
+
+        manager.on_prepare_for_sleep(on_prepare_for_sleep)
+        await asyncio.Future()  # Run forever
 
     async def run(self):
         print(json.dumps({"version": 1}), flush=True)
@@ -189,8 +181,10 @@ class Bar:
         # bar, and stopping a failed module's task is exactly that.
         for module in self.modules:
             module.task = asyncio.create_task(self.supervise(module))
-        await asyncio.gather(
+        framework = [
             asyncio.create_task(self.printer()),
             asyncio.create_task(self.ipc_server()),
-            asyncio.create_task(self.wake_listener()),
-        )
+        ]
+        if self.wake:
+            framework.append(asyncio.create_task(self.wake_listener()))
+        await asyncio.gather(*framework)

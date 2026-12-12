@@ -11,7 +11,7 @@ It is a lightweight replacement for `py3status` with **full async support**.
 ## Features
 
 - **Event-driven**: Modules update in response to file changes, sockets, D-Bus signals, and timers - no wasteful polling
-- **Wake detection**: Automatic refresh after system suspend via D-Bus
+- **Wake detection**: Automatic refresh after system suspend via D-Bus (`wake: false` disables it)
 - **Modular**: Easy to add, remove, or customize modules
 - **IPC support**: Control modules at runtime via Unix socket
 - **Pango markup**: Full support for colors and formatting
@@ -65,6 +65,13 @@ modules:
     path: "/tmp/status.txt"
     relative_time: true
 ```
+
+Top-level options (siblings of `modules:`):
+
+| Option   | Default | Description                                        |
+|----------|---------|----------------------------------------------------|
+| `wake`   | `true`  | D-Bus suspend/wake listener; `false` disables it. With the listener disabled, a missing `dbus-fast` is never a problem |
+| `socket` | `$XDG_RUNTIME_DIR/async3status.sock` | Path of the IPC Unix socket |
 
 ## i3/sway Integration
 

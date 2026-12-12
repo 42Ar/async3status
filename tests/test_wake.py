@@ -4,7 +4,7 @@ Tests for the wake event system.
 
 import asyncio
 import pytest
-from unittest.mock import patch, AsyncMock
+from unittest.mock import patch
 
 from async3status.bar import Bar
 from async3status.modules.clock import Clock
@@ -38,69 +38,69 @@ class TestClockOnWake:
         assert mock_bar.update_event.is_set()
 
 
-class TestWakeListenerImportError:
-    """Tests for wake listener when dbus-fast is not installed."""
+class TestWakeToggle:
+    """Wake support is optional: enabled by default, `wake: false` disables it."""
 
-    async def test_wake_listener_no_dbus_fast(self, mock_bar):
-        """Test that missing dbus-fast shows warning in status bar."""
-        # Create a minimal bar instance
-        with patch.object(Bar, '__init__', lambda self, path: None):
-            bar = Bar.__new__(Bar)
-            bar.modules = []
-            bar.update_event = asyncio.Event()
+    @pytest.fixture
+    def make_bar(self, tmp_path):
+        def _make(config_extra=""):
+            config = tmp_path / "config.yaml"
+            config.write_text(f"socket: {tmp_path}/sock\nmodules: []\n{config_extra}")
+            return Bar(str(config))
+        return _make
 
-        # Mock the import to fail
-        with patch.dict('sys.modules', {'dbus_fast': None, 'dbus_fast.aio': None}):
-            # Force ImportError by patching the import mechanism
-            original_import = __builtins__.__import__ if hasattr(__builtins__, '__import__') else __import__
+    @staticmethod
+    def failing_listener():
+        async def wake_listener():
+            raise RuntimeError("no dbus-fast")
+        return wake_listener
 
-            def mock_import(name, *args, **kwargs):
-                if name.startswith('dbus_fast'):
-                    raise ImportError("No module named 'dbus_fast'")
-                return original_import(name, *args, **kwargs)
+    def test_wake_defaults_to_enabled(self, make_bar):
+        assert make_bar().wake is True
 
-            with patch('builtins.__import__', mock_import):
-                # Run wake_listener briefly
-                task = asyncio.create_task(bar.wake_listener())
-                await asyncio.sleep(0.1)
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
+    def test_wake_config_option(self, make_bar):
+        assert make_bar("wake: false\n").wake is False
 
-        # Check that a warning module was added
-        assert len(bar.modules) == 1
-        assert "no dbus-fast" in bar.modules[0].block.get("full_text", "")
+    async def test_failing_wake_listener_takes_down_the_bar(self, make_bar):
+        """Setup failures are fatal: the bar should not run half-blind."""
+        bar = make_bar()  # wake enabled by default
+        bar.wake_listener = self.failing_listener()
+        task = asyncio.create_task(bar.run())
+        with pytest.raises(RuntimeError, match="no dbus-fast"):
+            await asyncio.wait_for(task, timeout=1.0)
 
-
-class TestWakeListenerDBusError:
-    """Tests for wake listener when D-Bus connection fails."""
-
-    async def test_wake_listener_dbus_connection_error(self):
-        """Test that D-Bus connection error shows error in status bar."""
-        # Create a minimal bar instance
-        with patch.object(Bar, '__init__', lambda self, path: None):
-            bar = Bar.__new__(Bar)
-            bar.modules = []
-            bar.update_event = asyncio.Event()
-
-        # Mock dbus_fast to raise an error on connect
-        mock_bus = AsyncMock()
-        mock_bus.connect = AsyncMock(side_effect=ConnectionRefusedError("Connection refused"))
-
-        with patch('dbus_fast.aio.MessageBus', return_value=mock_bus):
-            task = asyncio.create_task(bar.wake_listener())
+    async def test_wake_config_disabled_does_not_start_the_listener(self, make_bar):
+        bar = make_bar("wake: false\n")
+        bar.wake_listener = self.failing_listener()
+        task = asyncio.create_task(bar.run())
+        try:
             await asyncio.sleep(0.1)
+            assert not task.done()
+        finally:
             task.cancel()
             try:
                 await task
             except asyncio.CancelledError:
                 pass
 
-        # Check that an error module was added
-        assert len(bar.modules) == 1
-        assert "ConnectionRefusedError" in bar.modules[0].block.get("full_text", "")
+    async def test_wake_listener_runs_by_default(self, make_bar):
+        bar = make_bar()
+        started = asyncio.Event()
+
+        async def wake_listener():
+            started.set()
+            await asyncio.Future()  # Run forever
+
+        bar.wake_listener = wake_listener
+        task = asyncio.create_task(bar.run())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=1.0)
+        finally:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
 
 class TestIPC:
