@@ -174,6 +174,106 @@ Notification pause state indicator.
 
 Update via IPC: `async3cmd module dunst update`
 
+### timetracker
+
+Flex-time / overtime tracker. A balance of *time still to work* grows
+continuously at `hours_per_day` per day (i.e. `hours_per_day / 24` per
+wall-clock hour), around the clock. While clocked in, real time is
+subtracted at 1x *in addition* to the credit that keeps accruing, so the
+effective rate while working is `hours_per_day / 24 - 1` per hour.
+
+With the default 8 hours per day the balance drops by 40 minutes per hour
+worked and rises by 20 minutes per hour not worked, so working exactly the
+configured average leaves it unchanged over time:
+
+- `+1:30` — 1h30 of work owed
+- `-1:30` — 1h30 of overtime
+
+| Option            | Default            | Description                                                 |
+|-------------------|--------------------|-------------------------------------------------------------|
+| `hours_per_day`   | `8`                | Average worktime per day                                    |
+| `state_file`      | (see below)        | Where the balance is persisted                              |
+| `interval`        | `30`               | Redraw and save interval (seconds)                          |
+| `format`          | `{icon} {sign}{hours}:{minutes:02d}` | Output format                             |
+| `working_icon`    | `▶`                | Icon while clocked in                                       |
+| `idle_icon`       | `⏸`                | Icon while clocked out                                      |
+| `positive_color`  | (none)             | Pango color when work is owed; uncolored when unset         |
+| `negative_color`  | (none)             | Pango color when in overtime; uncolored when unset          |
+
+Format placeholders, all describing the current balance: `{icon}`, `{sign}`,
+`{hours}`, `{minutes}`, `{seconds}`. The last three are the parts of the
+absolute balance, truncated towards zero, so a balance of `-0:00:30` reads as
+`-0:00` and never `-1:00`. Standard format specs apply, e.g.
+`{minutes:02d}`.
+
+```yaml
+modules:
+  - type: timetracker
+    name: worktime
+    hours_per_day: 8
+    format: "{icon} {sign}{hours}:{minutes:02d}:{seconds:02d}"
+```
+
+IPC commands:
+
+```bash
+async3cmd module worktime toggle     # clock in / out, icon changes
+async3cmd module worktime start
+async3cmd module worktime stop
+async3cmd module worktime reset      # balance back to zero
+async3cmd module worktime add 1h30m  # increase work owed
+async3cmd module worktime sub 45m    # decrease work owed
+async3cmd module worktime set -2h    # set balance absolutely
+async3cmd module worktime update     # refresh and flush state
+```
+
+Durations accept `1h30m`, `90m`, `45s`, `1:30`, a bare number of hours
+(`1.5`), and a leading `-`/`+`.
+
+Since async3status does not implement i3bar click events, bind the toggle
+in your i3/sway config instead:
+
+```
+bindsym $mod+t exec --no-startup-id async3cmd module worktime toggle
+```
+
+**State.** The balance is persisted to
+`$XDG_STATE_HOME/async3status/<name>.json` (default
+`~/.local/state/async3status/<name>.json`), and that is the whole state:
+
+```json
+{"balance": 1331.52, "accrued_at": 1797031189.042117}
+```
+
+The two belong together and are only ever written together: `balance` is the
+balance currently on the bar and `accrued_at` is the instant it was accrued to,
+both held and stored at full precision — the file holds exactly the values in
+the tracker's memory, and a reload resumes from exactly them. One function,
+`tick()`, does the accruing, the saving and the bar update, so no stretch of
+time can be billed twice or skipped and the file always shows what the bar
+shows. Writes are atomic (tmp file + `fsync` + `rename`), so a kill never
+leaves a truncated file. Extra keys in the file are ignored, and the timestamp
+is also read under its previous name `updated_at`, still written by running
+instances of the previous version.
+
+Downtime is accounted for: on the first tick after a start, the time since
+`accrued_at` is credited as idle time, so a reboot, a crash or a powered-off
+weekend accrues work owed just as if the bar had been running. Only accrual is
+replayed, never the 1x subtraction — being clocked in is not persisted, so a
+restart (including an i3 restart with `$mod+Shift+r`) comes up clocked out.
+
+**Suspend.** The system sleeping counts as clocked-out time: on the first tick
+after waking a running session is automatically clocked out — before the gap is
+accrued — so the whole gap since the last tick (the sleep plus at most one
+`interval` of awake time before it) is settled at the normal idle rate, exactly
+as if the tracker had been clocked out all along. Sleep while async3status is
+not running is part of the downtime gap and is credited the same way.
+
+The module does not handle its own internal errors: an `accrued_at` in the
+future (a clock that jumped backwards), a state file that cannot be read or
+parsed, or a balance that cannot be written all raise, on the principle that a
+failed tick should be visible instead of silently wrong.
+
 ### syncthing
 
 Overall Syncthing sync state and aggregate completion, driven by the
