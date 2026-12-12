@@ -104,8 +104,8 @@ class TestBacklight:
             await asyncio.wait_for(mock_bar.update_event.wait(), timeout=1.0)
             assert "50%" in module.block["full_text"]
 
-    async def test_zero_max_brightness(self, mock_bar, tmp_path, run_module):
-        """Test handling of zero max_brightness (avoid division by zero)."""
+    async def test_zero_max_brightness_raises(self, mock_bar, tmp_path):
+        """A zero max_brightness is a broken sysfs state, not a display case."""
         bl_path = tmp_path / "zero_backlight"
         bl_path.mkdir()
         (bl_path / "brightness").write_text("500")
@@ -114,11 +114,8 @@ class TestBacklight:
         config = {"type": "backlight", "path": str(bl_path), "icon": "BL"}
         module = Backlight(mock_bar, config)
 
-        async with run_module(module):
-            await asyncio.wait_for(mock_bar.update_event.wait(), timeout=1.0)
-
-        # Should show "?" when max is 0
-        assert "?" in module.block["full_text"]
+        with pytest.raises(ZeroDivisionError):
+            await module.run()
 
     async def test_custom_icon(self, mock_bar, backlight_dir, run_module):
         """Test that custom icon is used."""

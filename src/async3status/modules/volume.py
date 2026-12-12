@@ -28,32 +28,27 @@ class Volume(Module):
         event_queue = asyncio.Queue()
 
         def pulse_worker():
-            pulse = pulsectl.Pulse("async3status_volume")
-            def callback(ev):
-                loop.call_soon_threadsafe(event_queue.put_nowait, True)
-            pulse.event_mask_set("sink", "server")
-            pulse.event_callback_set(callback)
             try:
+                pulse = pulsectl.Pulse("async3status_volume")
+                def callback(ev):
+                    loop.call_soon_threadsafe(event_queue.put_nowait, True)
+                pulse.event_mask_set("sink", "server")
+                pulse.event_callback_set(callback)
                 pulse.event_listen()
-            except Exception:
-                pass
+            except Exception as e:
+                # The main loop turns this into a failure like any other.
+                loop.call_soon_threadsafe(event_queue.put_nowait, e)
 
         threading.Thread(target=pulse_worker, daemon=True).start()
 
         # main loop
         pulse = pulsectl.Pulse("async3status_volume")
-        first = True
         while True:
-            if not first:
-                await event_queue.get()  # wait for event
-            first = False
-
-            try:
-                default_sink_name = pulse.server_info().default_sink_name
-                sink = pulse.get_sink_by_name(default_sink_name)
-                vol = int(round(sink.volume.value_flat * 100))
-                text = f"{icon_muted} <span foreground='{muted_color}'>{vol}%</span>" if sink.mute else f"{icon} {vol}%"
-            except Exception:
-                text = "<span foreground='red'>error</span>"
+            default_sink_name = pulse.server_info().default_sink_name
+            sink = pulse.get_sink_by_name(default_sink_name)
+            vol = int(round(sink.volume.value_flat * 100))
+            text = f"{icon_muted} <span foreground='{muted_color}'>{vol}%</span>" if sink.mute else f"{icon} {vol}%"
             self.update(text)
-
+            event = await event_queue.get()
+            if isinstance(event, Exception):
+                raise event

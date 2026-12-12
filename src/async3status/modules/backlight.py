@@ -21,20 +21,12 @@ class Backlight(Module):
         brightness_file = os.path.join(path, "brightness")
         max_file = os.path.join(path, "max_brightness")
 
-        def read_int(p):
-            try:
-                with open(p, "r") as f:
-                    return int(f.read().strip())
-            except Exception:
-                return None
-
         def get_text():
-            cur = read_int(brightness_file)
-            maxv = read_int(max_file)
-            if cur is None or maxv is None or maxv == 0:
-                return f"{icon} ?%"
-            percent = int(cur / maxv * 100)
-            return f"{icon} {percent}%"
+            with open(brightness_file, "r") as f:
+                cur = int(f.read().strip())
+            with open(max_file, "r") as f:
+                maxv = int(f.read().strip())
+            return f"{icon} {int(cur / maxv * 100)}%"
 
         # Watch brightness file - retry if it doesn't exist
         while True:

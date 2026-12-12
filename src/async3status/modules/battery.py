@@ -59,11 +59,8 @@ class Battery(Module):
         self._blink_visible = True
 
     def read(self, node):
-        try:
-            with open(os.path.join(self.battery_path, node), "r") as f:
-                return f.read().strip()
-        except Exception:
-            return ""
+        with open(os.path.join(self.battery_path, node), "r") as f:
+            return f.read().strip()
 
     def get_text_color(self, percent, discharging):
         if not discharging:
@@ -81,10 +78,7 @@ class Battery(Module):
             icon = self.icon_battery
         elif state in ["Charging", "Full", "Not charging"]:
             icon = self.icon_plug
-        try:
-            percentleft = int(self.read("capacity"))
-        except Exception:
-            percentleft = 0
+        percentleft = int(self.read("capacity"))
 
         red = percentleft <= self.background_red_on and discharging
         self._blink_active = red and self.background_blink_interval > 0

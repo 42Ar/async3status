@@ -57,33 +57,25 @@ class Disk(Module):
         self.factor = self.UNITS.get(self.unit, 1)
 
     def get_stats(self):
-        try:
-            st = os.statvfs(self.path)
-            total = st.f_blocks * st.f_frsize
-            free = st.f_bavail * st.f_frsize
-            used = total - free
-            percent = (used / total) * 100 if total > 0 else 0
-            return total, used, free, percent
-        except Exception:
-            return None
+        st = os.statvfs(self.path)
+        total = st.f_blocks * st.f_frsize
+        free = st.f_bavail * st.f_frsize
+        used = total - free
+        percent = (used / total) * 100 if total > 0 else 0
+        return total, used, free, percent
 
     def format_value(self, value):
         return value / self.factor
 
     def get_text(self):
-        stats = self.get_stats()
-        if stats is None:
-            text = "💾 ?"
-        else:
-            total, used, free, percent = stats
-            text = self.format.format(
-                total=self.format_value(total),
-                used=self.format_value(used),
-                free=self.format_value(free),
-                percent=percent,
-                unit=self.unit,
-            )
-        return text
+        total, used, free, percent = self.get_stats()
+        return self.format.format(
+            total=self.format_value(total),
+            used=self.format_value(used),
+            free=self.format_value(free),
+            percent=percent,
+            unit=self.unit,
+        )
 
     async def run(self):
         while True:
