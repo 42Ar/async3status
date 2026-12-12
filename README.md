@@ -423,6 +423,25 @@ modules:
     refresh: 30
 ```
 
+## Error Handling
+
+A failing module is contained: its traceback goes to stderr (i3 copies it into
+its log), and its place on the bar shows the plain text `Error`. A module that
+fails anywhere — startup, `run()`, an IPC command or `on_wake()` — is stopped;
+it never keeps running in a half-broken state.
+
+- a module whose class cannot be found, whose import fails or whose
+  constructor raises is replaced by an `Error` placeholder at startup; the
+  rest of the bar starts normally
+- an exception escaping `run()` logs and shows `Error`; the module stays
+  dead, everything else keeps running
+- an exception in `handle_ipc()` answers the IPC client with `error`, logs,
+  shows `Error` and stops the module's run loop
+- an exception in `on_wake()` logs, shows `Error` and stops the run loop
+
+Modules do not need defensive `try`/`except` around their own logic — raising
+is how a problem becomes visible.
+
 ## Development
 
 ```bash

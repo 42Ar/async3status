@@ -7,6 +7,8 @@ Each module should inherit from Module and implement the async run() method.
 
 from __future__ import annotations
 
+import asyncio
+
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -25,11 +27,15 @@ class Module:
         block (dict | None): The current JSON block that represents the
             module output. None until the module first calls update(); a
             module whose block is None is skipped (not rendered) by the bar.
+        task (asyncio.Task | None): The task running run(), created by the
+            bar when it starts. None before that and after the module
+            failed or was replaced.
     """
 
     bar: Bar
     config: dict
     block: dict | None = None
+    task: asyncio.Task | None = None
 
     @property
     def name(self):
