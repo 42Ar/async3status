@@ -44,8 +44,24 @@ class Volume(Module):
         # main loop
         pulse = pulsectl.Pulse("async3status_volume")
         while True:
-            default_sink_name = pulse.server_info().default_sink_name
-            sink = pulse.get_sink_by_name(default_sink_name)
+            try:
+                default_sink_name = pulse.server_info().default_sink_name
+                sink = pulse.get_sink_by_name(default_sink_name)
+            except pulsectl.PulseIndexError:
+                # The default sink vanished between server_info() and the
+                # lookup (e.g. auto_null during a device flap). Unknown
+                # volume is a steady state, not an error: keep showing a
+                # question mark and wait for the audio stack to report a
+                # change, with a timeout as a safety net if it never does.
+                self.update(f"{icon} ?")
+                try:
+                    await asyncio.wait_for(
+                        event_queue.get(),
+                        timeout=self.config.get("retry_interval", 5),
+                    )
+                except asyncio.TimeoutError:
+                    pass
+                continue
             vol = int(round(sink.volume.value_flat * 100))
             text = f"{icon_muted} <span foreground='{muted_color}'>{vol}%</span>" if sink.mute else f"{icon} {vol}%"
             self.update(text)

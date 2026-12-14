@@ -117,11 +117,17 @@ Battery monitoring with ACPI event support.
 
 PulseAudio/PipeWire volume display with real-time event updates.
 
+While the default sink is temporarily unavailable (e.g. during an audio
+device change), the module shows `icon ?` and waits for the audio stack to
+report a change instead of failing; it re-checks on its own after
+`retry_interval` as a safety net if no event ever arrives.
+
 | Option        | Default  | Description               |
 |---------------|----------|---------------------------|
 | `icon`        | `🔊`     | Icon when unmuted         |
 | `icon_muted`  | `🔇`     | Icon when muted           |
 | `muted_color` | `gray`   | Text color when muted     |
+| `retry_interval` | `5`   | Wait for the next audio event before re-checking the default sink (seconds) |
 
 ### backlight
 
